@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en-us" style="background:#050507">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+    <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, user-scalable=no, shrink-to-fit=yes, viewport-fit=cover">
+    <!-- Added to the home screen, iOS opens this with no address bar and no toolbar at all. -->
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <!-- Translucent, so the board has the whole screen: iOS will not let a web page hide the status bar, and
+         a solid one costs a strip of picture. The interface keeps clear of it from inside the game instead. -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="9 Chess">
+    <meta name="theme-color" content="#050507">
+    <!-- Spelled out rather than PRODUCT_NAME, so a change to the product name can never reach the
+         title that link previews and browser tabs show. -->
+    <title>9 Chess</title>
+    <meta name="description" content="Live multiplayer chess with Stockfish AI and high-end WASM/WebGL graphics on all browsers, all devices.">
+    <!-- What LinkedIn, Slack, iMessage and the rest show for a shared link. Their crawlers do not run
+         scripts, so this has to be in the page as delivered, with absolute URLs. -->
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://9chess.com">
+    <meta property="og:title" content="9 Chess">
+    <meta property="og:description" content="Live multiplayer chess with Stockfish AI and high-end WASM/WebGL graphics on all browsers, all devices.">
+    <meta property="og:image" content="https://9chess.com/og-image-v2.jpg">
+    <meta property="og:image:type" content="image/jpeg">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="A 3D marble chess board mid-game, beside the 9 Chess logo">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="9 Chess">
+    <meta name="twitter:description" content="Live multiplayer chess with Stockfish AI and high-end WASM/WebGL graphics on all browsers, all devices.">
+    <meta name="twitter:image" content="https://9chess.com/og-image-v2.jpg">
+    <link rel="icon" type="image/png" sizes="512x512" href="TemplateData/icon-512.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="TemplateData/icon-180.png">
+    <link rel="preload" as="image" href="TemplateData/knight.webp" fetchpriority="high">
+    <link rel="stylesheet" href="TemplateData/style.css">
+  </head>
+  <body>
+    <div id="game">
+      <canvas id="unity-canvas" tabindex="-1"></canvas>
+      <!-- Everything here moves by transform and opacity alone, which the browser carries on with by itself
+           while the game has the page tied up. Anything else would stop and start along with it. -->
+      <div id="loader" role="status" aria-label="9 Chess is loading">
+        <div class="stage">
+          <div class="halo"></div>
+          <!-- A film, because the browser plays one by itself however busy the game keeps the page. The still behind
+               it is for a browser that won't: an iPhone saving its battery, or someone who asked for less motion. -->
+          <img class="piece" src="TemplateData/knight.webp" alt="" onload="this.classList.add('in')">
+          <video class="piece" src="TemplateData/knight.mp4" muted autoplay loop playsinline preload="auto" disablepictureinpicture
+                 onplaying="this.classList.add('in'); this.previousElementSibling.classList.add('under')"></video>
+        </div>
+        <div class="title">9 CHESS</div>
+        <div class="bar"><div class="fill" id="fill"></div></div>
+        <div class="hint" id="hint">Setting up the board…</div>
+      </div>
+      <div id="banner"></div>
+    </div>
+    <script>
+      var canvas = document.querySelector("#unity-canvas");
+
+      // Keep the game exactly the size of what the browser is actually showing. Safari's toolbar slides away
+      // as you scroll and the document box does not follow it, which leaves a strip of canvas that was never
+      // drawn into — the floating black rectangle.
+      function fitToViewport() {
+        var game = document.getElementById("game");
+        if (!game) return;
+        var vv = window.visualViewport;
+        var width = vv ? vv.width : window.innerWidth;
+        var height = vv ? vv.height : window.innerHeight;
+        game.style.width = width + "px";
+        game.style.height = height + "px";
+        game.style.left = (vv ? vv.offsetLeft : 0) + "px";
+        game.style.top = (vv ? vv.offsetTop : 0) + "px";
+      }
+      fitToViewport();
+      window.addEventListener("resize", fitToViewport);
+      window.addEventListener("orientationchange", function () { setTimeout(fitToViewport, 250); });
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener("resize", fitToViewport);
+        window.visualViewport.addEventListener("scroll", fitToViewport);
+      }
+      // The loading screen. It stays up from the first moment until the game says it is dressed and running
+      // smoothly, so nobody watches it being put together. The game talks to it through NineChessLoading.jslib;
+      // ?loading=show has the game lift it at once, to see the loading as it happens.
+      window.nineChessLoader = (function () {
+        var hints = ["Setting up the board…", "Polishing the pieces…", "Lighting the room…", "Your table is nearly ready…"];
+        var root = document.getElementById("loader"), fill = document.getElementById("fill"), hint = document.getElementById("hint");
+        var shown = 0, said = 0, held = false, lifted = false;
+        function to(share) {
+          if (!(share > shown)) return;               // never backwards
+          shown = Math.min(1, share);
+          fill.style.transform = "scaleX(" + shown.toFixed(3) + ")";
+          var line = Math.min(hints.length - 1, Math.floor(shown * hints.length));
+          if (line !== said) { said = line; hint.textContent = hints[line]; }
+        }
+        var film = root.querySelector("video");
+        if (window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches) film.remove();
+        else { var playing = film.play(); if (playing && playing.catch) playing.catch(function () { film.style.display = "none"; }); }
+        var me = {
+          engine: function (share) { to(share * 0.55); },
+          game: function (share) { to(0.55 + share * 0.45); },
+          hold: function () { held = true; },
+          lift: function (seconds) {
+            if (lifted) return;
+            lifted = true;
+            root.style.transitionDuration = seconds + "s";
+            root.classList.add("done");
+            setTimeout(function () { root.style.display = "none"; }, seconds * 1000 + 100);
+            // The film's memory is let go long after, not then: a busy browser can still be drawing the fade by that
+            // time, and shows a film with nothing in it as a green box.
+            setTimeout(function () { var film = root.querySelector("video"); if (film) { film.pause(); film.remove(); } }, seconds * 1000 + 20000);
+          },
+          // If the game never asked for it (an older one, kept by the browser) or never comes back, nobody is trapped.
+          started: function () {
+            setTimeout(function () { if (!held) me.lift(0.6); }, 10000);
+            setTimeout(function () { me.lift(0.6); }, 90000);
+          }
+        };
+        return me;
+      })();
+
+      function unityShowBanner(msg, type) {
+        var banner = document.querySelector("#banner");
+        var div = document.createElement("div");
+        div.innerHTML = msg;
+        div.className = type == "error" ? "error" : "warning";
+        banner.appendChild(div);
+        if (type != "error") setTimeout(function () { banner.removeChild(div); }, 5000);
+      }
+
+      var buildUrl = "Build";
+      var loaderUrl = buildUrl + "/9 Chess U6.loader.js";
+      var config = {
+        arguments: [],
+        dataUrl: buildUrl + "/9 Chess U6.data",
+        frameworkUrl: buildUrl + "/9 Chess U6.framework.js",
+        codeUrl: buildUrl + "/9 Chess U6.wasm",
+        streamingAssetsUrl: "StreamingAssets",
+        companyName: "UFO Studios",
+        productName: "9 Chess",
+        productVersion: "00.01.270102.061832",
+        showBanner: unityShowBanner,
+        autoSyncPersistentDataPath: true,   // flush saves (coins, purchases, profile) to browser storage
+      };
+
+      // Phones: render at CSS resolution to keep the frame rate up.
+      if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) {
+        config.devicePixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+      }
+
+      var script = document.createElement("script");
+      script.src = loaderUrl;
+      script.onload = function () {
+        createUnityInstance(canvas, config, function (progress) {
+          window.nineChessLoader.engine(progress);
+        }).then(function (instance) {
+          window.unityInstance = instance; // for page scripts and automated tests (SendMessage)
+
+          // A WebGL player is never told where the profiler is. There is no address baked into the build and
+          // nothing listening in the page: the player can only dial out, and it has to be handed the number.
+          // That is what this does. Without it a development build with Autoconnect Profiler ticked looks for
+          // all the world like a blocked connection, because the browser never opens one.
+          //
+          //   ?profiler=1                    the editor on this machine
+          //   ?profiler=192.168.1.40:34999   an editor somewhere else, for profiling a phone
+          //
+          // Inert unless asked for, so the shipping page carries it at no cost.
+          var profilerAt = new URLSearchParams(location.search).get("profiler");
+          if (profilerAt) {
+            var where = profilerAt === "1" ? "127.0.0.1:34999" : profilerAt;
+            try {
+              instance.ConnectToProfiler(where);
+              var tries = 0;
+              var watch = setInterval(function () {
+                var on = instance.IsConnectedToProfiler();
+                console.log("[9 Chess] profiler " + where + ": " + (on ? "connected" : "waiting"));
+                if (on || ++tries > 10) clearInterval(watch);
+              }, 1000);
+            } catch (e) {
+              console.error("[9 Chess] profiler connect to " + where + " failed: " + e);
+            }
+          }
+          window.nineChessLoader.started();
+        }).catch(function (message) {
+          unityShowBanner(message, "error");
+        });
+      };
+      document.body.appendChild(script);
+    </script>
+  </body>
+</html>
